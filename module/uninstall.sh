@@ -16,6 +16,9 @@ for k in \
 done
 setprop lmkd.reinit 1 2>/dev/null || true
 
+device_config set_sync_disabled_for_tests none >/dev/null 2>&1 || true
+settings delete global activity_manager_constants >/dev/null 2>&1 || true
+
 for k in \
   max_cached_processes \
   use_oom_re_ranking \

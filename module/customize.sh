@@ -1,7 +1,7 @@
 #!/system/bin/sh
 ui_print "*********************************************"
-ui_print " Berlna Memory Optimizer v1.0.1 (MMD + G3)   "
-ui_print " Pure-memory ZRAM Recompression (lz4 -> zstd)"
+ui_print " Berlna Memory Optimizer v1.0.2 (MMD + G3)   "
+ui_print " ZRAM lz4->zstd | BBR+FQ | SSG | AM Lock     "
 ui_print " Zero SELinux rules | Zero UFS writeback     "
 ui_print "*********************************************"
 

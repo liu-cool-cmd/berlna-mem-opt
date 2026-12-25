@@ -1,6 +1,6 @@
 id=berlna_mem_opt
 name=Berlna Memory Optimizer (MMD + G3)
-version=v1.0.1
-versionCode=101
+version=v1.0.2
+versionCode=102
 author=liu-cool-cmd
-description=Pure-memory ZRAM Recompression (lz4 -> zstd via standalone Rust berlna-mmd) + verified G3 VM/MGLRU/LMKD tuning. Zero SELinux rules, zero UFS writeback.
+description=Pure-memory ZRAM Recompression (lz4 -> zstd via standalone Rust berlna-mmd) + verified G3 VM/MGLRU/LMKD/AM tuning + BBR/FQ & Samsung SSG defaults. Zero SELinux rules, zero UFS writeback.

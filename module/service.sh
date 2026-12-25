@@ -16,6 +16,12 @@ ZRAM_PRIMARY_ALGO=lz4
 ZRAM_SECONDARY_ALGO=zstd
 ZSTD_COMPRESSION_LEVEL=3
 ENABLE_WRITEBACK=0
+ENABLE_BBR=1
+TCP_CONG=bbr
+DEFAULT_QDISC=fq
+ENABLE_SSG=1
+IO_SCHEDULER=ssg
+LOCK_AM_DEVICE_CONFIG=1
 [ -f "$CFG" ] && . "$CFG"
 
 ZDEV="/dev/block/$ZRAM_DEVICE"
@@ -95,6 +101,30 @@ device_config put activity_manager oom_re_ranking_number_to_re_rank 12 >/dev/nul
 device_config put activity_manager oom_re_ranking_lru_weight 0.5 >/dev/null 2>&1 || true
 device_config put activity_manager oom_re_ranking_uses_weight 0.5 >/dev/null 2>&1 || true
 device_config put activity_manager oom_re_ranking_rss_weight 0.0 >/dev/null 2>&1 || true
+settings put global activity_manager_constants max_cached_processes=96 >/dev/null 2>&1 || true
+if [ "$LOCK_AM_DEVICE_CONFIG" = "1" ]; then
+  device_config set_sync_disabled_for_tests until_reboot >/dev/null 2>&1 || true
+fi
+
+# TCP BBR + FQ (runtime opt-in; kernel keeps stock cubic default)
+if [ "$ENABLE_BBR" = "1" ]; then
+  if [ -w /proc/sys/net/core/default_qdisc ]; then
+    echo "$DEFAULT_QDISC" > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+  fi
+  if [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && \
+     grep -qw "$TCP_CONG" /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+    echo "$TCP_CONG" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+  fi
+fi
+
+# Samsung SSG UFS I/O scheduler (runtime opt-in; kernel keeps stock bfq default)
+if [ "$ENABLE_SSG" = "1" ]; then
+  for d in /sys/block/sd*; do
+    if [ -w "$d/queue/scheduler" ] && grep -qw "$IO_SCHEDULER" "$d/queue/scheduler" 2>/dev/null; then
+      echo "$IO_SCHEDULER" > "$d/queue/scheduler" 2>/dev/null || true
+    fi
+  done
+fi
 
 # Start standalone Rust berlna-mmd daemon (idempotent)
 pkill -f "$BIN" >/dev/null 2>&1 || true
