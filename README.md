@@ -12,7 +12,7 @@ A lightweight memory, I/O, and network optimizer module for Motorola Edge 2021 (
 
 - **Hybrid ZRAM (`lz4 -> zstd`)**: Fast `lz4` for active foreground swap, automatic `zstd` recompression for cold and huge pages in the background.
 - **Pure Memory, Zero Flash Wear**: No UFS writeback and **0 SELinux rules** — keeps SELinux Enforcing and protects storage lifespan.
-- **Ultra-Light Rust Daemon**: Static 410 KB binary using ~300 KB RAM and zero-busywait PSI wakeups, with battery, thermal, and screen-state safety gates.
+- **Ultra-Light Rust Daemon**: Static ~427 KB binary using ~230 KB RAM, `flock`-guarded and zero-busywait PSI wakeups, with battery, thermal, and screen-state safety gates.
 - **All-in-One Tuning**: Sets up `7.5 GiB` ZRAM, MGLRU, LMKD, ActivityManager (protected against GMS sync resets), TCP `bbr + fq`, and Samsung `ssg` I/O scheduler.
 - **One-Tap Status**: Tap **Action** in SukiSU Nova / KernelSU / Magisk Manager to inspect live compression ratio and daemon stats.
 
@@ -24,7 +24,7 @@ A lightweight memory, I/O, and network optimizer module for Motorola Edge 2021 (
 
 ## Installation
 
-1. Download `berlna-mem-opt-v1.0.2.zip` from [Releases](https://github.com/liu-cool-cmd/berlna-mem-opt/releases).
+1. Download `berlna-mem-opt-v1.0.3.zip` from [Releases](https://github.com/liu-cool-cmd/berlna-mem-opt/releases).
 2. Flash it in SukiSU Nova / KernelSU / Magisk Manager.
 3. Reboot and tap **Action** on the module card to verify live status.
 
@@ -39,15 +39,22 @@ Edit `/data/adb/modules/berlna_mem_opt/config.conf` and reboot to customize:
 | `ENABLE_RECOMPRESS` | `1` | Enable `berlna-mmd` background recompression |
 | `ENABLE_BBR` | `1` | Switch TCP congestion control to `bbr` + `fq` |
 | `ENABLE_SSG` | `1` | Switch UFS `/sys/block/sd*` scheduler to `ssg` |
+| `RECOMP_CHUNK_PAGES` | `4096` | Max pages per recompression chunk (re-checks state between chunks) |
+| `ENABLE_READAHEAD` | `1` | Apply `READ_AHEAD_KB` to `sd*` / `dm-*` (auto-restored on disable/uninstall) |
+| `READ_AHEAD_KB` | `128` | Block read-ahead in KB (ABBA-verified vs `512` KB default) |
+| `ENABLE_LATENCY_SENSITIVE` | `1` | Set `top-app/cpu.uclamp.latency_sensitive=1` (auto-restored on disable/uninstall) |
 | `LOCK_AM_DEVICE_CONFIG` | `1` | Prevent GMS Phenotype from resetting `ActivityManager` tuning |
 
 <details>
 <summary><strong>How berlna-mmd Works (Technical Details)</strong></summary>
 
 - **AOSP `libmmd` Core**: Reuses `SuspendHistory`, `BootTime`/`MonotonicTime`, `ZramMmStat`, adaptive idle age decay, and recompression helpers from AOSP `platform/system/memory/mmd`, stripped of Binder/AIDL/Framework dependencies (depends only on `libc`).
-- **Two-Tier Scheduling**:
-  - **Screen-off**: Main maintenance batches (`8192` pages/pass) for `huge` and cold `idle` pages when CPU ≤ 45°C, skin ≤ 38°C, battery ≥ 15% (or charging).
-  - **Screen-on**: Gentle micro-batches (`1024` pages) only when PSI `some` ≤ 5.0 / `full` ≤ 1.0 and device is cool; backs off immediately under load.
+- **Two-Tier Chunked Scheduling (`berlna-mmd v1.0.2`)**:
+  - **Lifecycle `flock`**: Holds `/dev/berlna_mmd.lock` (`LOCK_EX | LOCK_NB`) so concurrent daemon launches exit cleanly.
+  - **Screen-off**: Main maintenance batches (`16384` `huge` / `24576` `idle` pages, split into `4096`-page chunks) when CPU ≤ 45°C, skin ≤ 38°C, battery ≥ 15% (or charging). Marks `idle` once per pass and re-checks screen, thermal, PSI, and `SIGTERM` between chunks.
+  - **Screen-on**: Gentle micro-batches (`1024` pages) only when CPU ≤ 46°C, PSI `some` ≤ 3.0 / `full` ≤ 0.5; backs off immediately under load.
+  - **Telemetry**: Tracks `last_batch_ms`, `max_batch_ms`, `chunks_aborted`, and `cpu_hot` temperature buckets (`42–46`, `46–50`, `50–55`, `55+ °C`).
+- **ABBA `read_ahead_kb` Benchmark (`512 -> 128 KB`)**: In matched-window live testing (2×8 heavy apps/window, ZRAM preserved), `128 KB` reduced `/data` (`dm-39`) read volume by `-29.6%`, `workingset_refault` by `-26.7%`, `kswapd` CPU by `-18.8%`, and launch Wall P50 by `-31.4%`.
 - **Graceful OOM & Compaction**: Treats non-blocking kernel `-ENOMEM` as soft partial completion and still triggers `compact()` based on ratio-normalized savings.
 - **Tuning Applied**: `page-cluster=0`, `watermark_scale_factor=10`, `dirty_ratio=20`, `swappiness=100`, MGLRU `0x0003` (`min_ttl_ms=1000`), refined LMKD thresholds, `max_cached_processes=96`, and `CacheOomRanker` (`lru=0.5 / uses=0.5 / rss=0.0`). Keeps Android's `cached_apps_freezer` untouched.
 

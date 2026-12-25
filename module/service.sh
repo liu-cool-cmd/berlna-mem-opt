@@ -21,7 +21,11 @@ TCP_CONG=bbr
 DEFAULT_QDISC=fq
 ENABLE_SSG=1
 IO_SCHEDULER=ssg
+ENABLE_READAHEAD=1
+READ_AHEAD_KB=128
+ENABLE_LATENCY_SENSITIVE=1
 LOCK_AM_DEVICE_CONFIG=1
+ORIG_SNAPSHOT=/dev/berlna_mem_opt.orig
 [ -f "$CFG" ] && . "$CFG"
 
 ZDEV="/dev/block/$ZRAM_DEVICE"
@@ -126,8 +130,64 @@ if [ "$ENABLE_SSG" = "1" ]; then
   done
 fi
 
-# Start standalone Rust berlna-mmd daemon (idempotent)
-pkill -f "$BIN" >/dev/null 2>&1 || true
+# Idempotent snapshot of stock read_ahead_kb (sd* + dm-*, skip zram*/loop*) and top-app latency_sensitive
+LAT_SENS_NODE=/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive
+if [ ! -f "$ORIG_SNAPSHOT" ]; then
+  TMP_SNAP="${ORIG_SNAPSHOT}.tmp"
+  : > "$TMP_SNAP"
+  for d in /sys/block/sd* /sys/block/dm-*; do
+    [ -r "$d/queue/read_ahead_kb" ] || continue
+    dev=${d##*/}
+    val=$(cat "$d/queue/read_ahead_kb" 2>/dev/null || true)
+    [ -n "$val" ] && echo "RA:${dev}=${val}" >> "$TMP_SNAP"
+  done
+  if [ -r "$LAT_SENS_NODE" ]; then
+    lsval=$(cat "$LAT_SENS_NODE" 2>/dev/null || true)
+    [ -n "$lsval" ] && echo "LAT_SENS=${lsval}" >> "$TMP_SNAP"
+  fi
+  mv -f "$TMP_SNAP" "$ORIG_SNAPSHOT" 2>/dev/null || rm -f "$TMP_SNAP"
+fi
+
+# Apply or restore read_ahead_kb on sd* and dm-* block devices
+if [ "$ENABLE_READAHEAD" = "1" ]; then
+  for d in /sys/block/sd* /sys/block/dm-*; do
+    if [ -w "$d/queue/read_ahead_kb" ]; then
+      echo "$READ_AHEAD_KB" > "$d/queue/read_ahead_kb" 2>/dev/null || true
+    fi
+  done
+elif [ -f "$ORIG_SNAPSHOT" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      RA:*=*)
+        rest=${line#RA:}
+        dev=${rest%%=*}
+        val=${rest#*=}
+        if [ -w "/sys/block/$dev/queue/read_ahead_kb" ]; then
+          echo "$val" > "/sys/block/$dev/queue/read_ahead_kb" 2>/dev/null || true
+        fi
+        ;;
+    esac
+  done < "$ORIG_SNAPSHOT"
+fi
+
+# Apply or restore top-app cpu.uclamp.latency_sensitive
+if [ "$ENABLE_LATENCY_SENSITIVE" = "1" ]; then
+  if [ -w "$LAT_SENS_NODE" ]; then
+    echo 1 > "$LAT_SENS_NODE" 2>/dev/null || true
+  fi
+elif [ -f "$ORIG_SNAPSHOT" ]; then
+  lsval=$(sed -n 's/^LAT_SENS=//p' "$ORIG_SNAPSHOT" | head -n 1)
+  if [ -n "$lsval" ] && [ -w "$LAT_SENS_NODE" ]; then
+    echo "$lsval" > "$LAT_SENS_NODE" 2>/dev/null || true
+  fi
+fi
+
+# Start standalone Rust berlna-mmd daemon (pkill -x handles modules/ vs modules_update/ + flock in Rust)
+pkill -x berlna-mmd >/dev/null 2>&1 || true
+for _ in 1 2 3 4; do
+  pidof berlna-mmd >/dev/null 2>&1 || break
+  sleep 0.5
+done
 if [ -x "$BIN" ]; then
   nohup "$BIN" --config "$CFG" </dev/null >/dev/null 2>&1 &
 fi

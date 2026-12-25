@@ -79,6 +79,7 @@ impl RecompRequest {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn mark_and_recompress<Z: SysfsZramApi>(
     zram: &Z,
     req: &RecompRequest,

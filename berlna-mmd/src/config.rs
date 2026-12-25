@@ -32,6 +32,8 @@ pub struct Config {
     pub psi_trigger_stall_us: u64,
     pub psi_trigger_window_us: u64,
     pub status_path: String,
+    pub lock_path: String,
+    pub recomp_chunk_pages: u64,
 }
 
 impl Default for Config {
@@ -44,21 +46,21 @@ impl Default for Config {
             idle_min_age_sec: 180,
             idle_max_age_sec: 600,
             screen_off_interval_sec: 300,
-            screen_off_huge_batch: 8192,
-            screen_off_idle_batch: 8192,
+            screen_off_huge_batch: 16384,
+            screen_off_idle_batch: 24576,
             screen_off_max_cpu_mc: 45000,
             screen_off_max_skin_mc: 38000,
             screen_on_huge_enable: true,
             screen_on_interval_sec: 90,
             screen_on_huge_batch: 1024,
-            screen_on_max_cpu_mc: 42000,
+            screen_on_max_cpu_mc: 46000,
             screen_on_max_skin_mc: 36000,
-            screen_on_max_psi_some: 5.0,
-            screen_on_max_psi_full: 1.0,
+            screen_on_max_psi_some: 3.0,
+            screen_on_max_psi_full: 0.5,
             screen_on_min_huge_pages: 1024,
             screen_on_high_mem_mb: 1800,
             screen_on_high_mem_idle_batch: 1024,
-            screen_on_high_mem_max_cpu_mc: 45000,
+            screen_on_high_mem_max_cpu_mc: 48000,
             screen_on_high_mem_max_psi_full: 2.0,
             min_battery_pct: 15,
             min_zram_orig_mb: 256,
@@ -66,6 +68,8 @@ impl Default for Config {
             psi_trigger_stall_us: 50000,
             psi_trigger_window_us: 1_000_000,
             status_path: "/dev/berlna_mmd.status".into(),
+            lock_path: "/dev/berlna_mmd.lock".into(),
+            recomp_chunk_pages: 4096,
         }
     }
 }
@@ -236,6 +240,12 @@ impl Config {
                     }
                 }
                 "status_path" | "STATUS_PATH" => cfg.status_path = v.to_string(),
+                "lock_path" | "LOCK_PATH" => cfg.lock_path = v.to_string(),
+                "recomp_chunk_pages" | "RECOMP_CHUNK_PAGES" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        cfg.recomp_chunk_pages = n.max(256);
+                    }
+                }
                 _ => {}
             }
         }
@@ -267,5 +277,26 @@ mod tests {
         assert!((c.screen_on_max_psi_some - 3.5).abs() < 1e-6);
         assert_eq!(c.idle_min_age_sec, 200);
         assert_eq!(c.idle_max_age_sec, 200);
+    }
+
+    #[test]
+    fn parse_lock_path_chunk_clamping_and_v102_defaults() {
+        let d = Config::default();
+        assert_eq!(d.lock_path, "/dev/berlna_mmd.lock");
+        assert_eq!(d.recomp_chunk_pages, 4096);
+        assert_eq!(d.screen_off_huge_batch, 16384);
+        assert_eq!(d.screen_off_idle_batch, 24576);
+        assert_eq!(d.screen_on_max_cpu_mc, 46000);
+        assert!((d.screen_on_max_psi_some - 3.0).abs() < 1e-6);
+        assert!((d.screen_on_max_psi_full - 0.5).abs() < 1e-6);
+        assert_eq!(d.screen_on_high_mem_max_cpu_mc, 48000);
+
+        let c = Config::parse("LOCK_PATH=/tmp/test.lock\nRECOMP_CHUNK_PAGES=0\n");
+        assert_eq!(c.lock_path, "/tmp/test.lock");
+        assert_eq!(c.recomp_chunk_pages, 256);
+
+        let c2 = Config::parse("lock_path=/tmp/a.lock\nrecomp_chunk_pages=2048\n");
+        assert_eq!(c2.lock_path, "/tmp/a.lock");
+        assert_eq!(c2.recomp_chunk_pages, 2048);
     }
 }
