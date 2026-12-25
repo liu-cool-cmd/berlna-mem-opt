@@ -1,0 +1,103 @@
+#!/system/bin/sh
+MODDIR=${0%/*}
+CFG="$MODDIR/config.conf"
+BIN="$MODDIR/bin/berlna-mmd"
+
+# Wait for Android boot completion
+while [ "$(getprop sys.boot_completed)" != "1" ]; do
+  sleep 2
+done
+sleep 5
+
+# Defaults
+ZRAM_DEVICE=zram0
+ZRAM_SIZE_MB=7680
+ZRAM_PRIMARY_ALGO=lz4
+ZRAM_SECONDARY_ALGO=zstd
+ZSTD_COMPRESSION_LEVEL=3
+ENABLE_WRITEBACK=0
+[ -f "$CFG" ] && . "$CFG"
+
+ZDEV="/dev/block/$ZRAM_DEVICE"
+ZSYS="/sys/block/$ZRAM_DEVICE"
+TARGET_BYTES=$((ZRAM_SIZE_MB * 1024 * 1024))
+
+# Stop stock Android ZramWriteback scheduled job if present (non-fatal)
+cmd jobscheduler cancel android 812 >/dev/null 2>&1 || true
+
+# Apply zstd compression level before initializing secondary stream
+if [ -w /sys/module/zstd/parameters/compression_level ]; then
+  echo "$ZSTD_COMPRESSION_LEVEL" > /sys/module/zstd/parameters/compression_level 2>/dev/null || true
+fi
+
+# Reconfigure zram0 cleanly if size/algorithm/recomp_algorithm does not match
+if [ -d "$ZSYS" ]; then
+  CUR_SIZE=$(cat "$ZSYS/disksize" 2>/dev/null || echo 0)
+  CUR_ALG=$(cat "$ZSYS/comp_algorithm" 2>/dev/null || echo "")
+  CUR_RECOMP=$(cat "$ZSYS/recomp_algorithm" 2>/dev/null || echo "")
+  NEED_RESET=0
+  [ "$CUR_SIZE" != "$TARGET_BYTES" ] && NEED_RESET=1
+  case "$CUR_ALG" in *"[${ZRAM_PRIMARY_ALGO}]"*) ;; *) NEED_RESET=1 ;; esac
+  if [ -e "$ZSYS/recomp_algorithm" ] && [ -n "$ZRAM_SECONDARY_ALGO" ]; then
+    case "$CUR_RECOMP" in *"[${ZRAM_SECONDARY_ALGO}]"*) ;; *) NEED_RESET=1 ;; esac
+  fi
+
+  if [ "$NEED_RESET" = "1" ]; then
+    SWAP_TOTAL=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
+    SWAP_FREE=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+    MEM_AVAIL=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    SWAP_USED=$((SWAP_TOTAL - SWAP_FREE))
+    # Safety gate: never swapoff if MemAvailable cannot absorb swap + 512 MiB headroom
+    if [ $((SWAP_USED + 524288)) -lt "${MEM_AVAIL:-0}" ] || [ "${SWAP_USED:-0}" -eq 0 ]; then
+      if grep -q "$ZDEV" /proc/swaps 2>/dev/null; then
+        swapoff "$ZDEV" 2>/dev/null || true
+      fi
+      if ! grep -q "$ZDEV" /proc/swaps 2>/dev/null; then
+        echo 1 > "$ZSYS/reset"
+        echo "$ZRAM_PRIMARY_ALGO" > "$ZSYS/comp_algorithm"
+        if [ -w "$ZSYS/recomp_algorithm" ] && [ -n "$ZRAM_SECONDARY_ALGO" ]; then
+          echo "algo=$ZRAM_SECONDARY_ALGO priority=1" > "$ZSYS/recomp_algorithm" 2>/dev/null || true
+        fi
+        echo "$TARGET_BYTES" > "$ZSYS/disksize"
+        mkswap "$ZDEV" >/dev/null 2>&1
+        swapon "$ZDEV"
+      fi
+    fi
+  fi
+fi
+
+# Verified G3 refined VM / MGLRU / LMKD / ActivityManager tuning (one-shot)
+echo 0 > /proc/sys/vm/page-cluster
+echo 10 > /proc/sys/vm/watermark_scale_factor
+echo 20 > /proc/sys/vm/dirty_ratio
+echo 10 > /proc/sys/vm/dirty_background_ratio
+echo 100 > /proc/sys/vm/swappiness
+
+if [ -w /sys/kernel/mm/lru_gen/enabled ]; then
+  echo 0x0003 > /sys/kernel/mm/lru_gen/enabled 2>/dev/null || true
+  echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || true
+fi
+
+setprop persist.device_config.lmkd_native.swap_free_low_percentage 5
+setprop persist.device_config.lmkd_native.pgscan_limit 10000
+setprop persist.device_config.lmkd_native.file_low_percentage 12
+setprop persist.device_config.lmkd_native.thrashing_limit 100
+setprop persist.device_config.lmkd_native.thrashing_limit_critical 300
+setprop persist.device_config.lmkd_native.psi_partial_stall_ms 100
+setprop persist.device_config.lmkd_native.psi_complete_stall_ms 600
+setprop persist.device_config.lmkd_native.swap_util_max 95
+setprop persist.device_config.lmkd_native.kill_heaviest_task true
+setprop lmkd.reinit 1
+
+device_config put activity_manager max_cached_processes 96 >/dev/null 2>&1 || true
+device_config put activity_manager use_oom_re_ranking true >/dev/null 2>&1 || true
+device_config put activity_manager oom_re_ranking_number_to_re_rank 12 >/dev/null 2>&1 || true
+device_config put activity_manager oom_re_ranking_lru_weight 0.5 >/dev/null 2>&1 || true
+device_config put activity_manager oom_re_ranking_uses_weight 0.5 >/dev/null 2>&1 || true
+device_config put activity_manager oom_re_ranking_rss_weight 0.0 >/dev/null 2>&1 || true
+
+# Start standalone Rust berlna-mmd daemon (idempotent)
+pkill -f "$BIN" >/dev/null 2>&1 || true
+if [ -x "$BIN" ]; then
+  nohup "$BIN" --config "$CFG" </dev/null >/dev/null 2>&1 &
+fi

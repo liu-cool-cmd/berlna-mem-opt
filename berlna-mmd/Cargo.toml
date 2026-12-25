@@ -1,0 +1,16 @@
+[package]
+name = "berlna-mmd"
+version = "1.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight standalone ZRAM recompression & maintenance daemon for Motorola berlna (based on AOSP libmmd)"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
