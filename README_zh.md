@@ -1,37 +1,72 @@
-# berlna-mem-opt
-
 [English](README.md) | **简体中文**
 
-面向 Motorola Edge 2021（`berlna` / SM7325）的纯内存 ZRAM Recompression 优化模块与独立 Rust 守护进程（`berlna-mmd`）。
+# berlna-mem-opt
 
-配套内核仓库：[android_kernel_motorola_berlna](https://github.com/liu-cool-cmd/android_kernel_motorola_berlna)（`sukisu-nova-susfs-perf-mglru-zramcomp` 分支，Linux 5.4.254，已回移植 `CONFIG_ZRAM_MULTI_COMP` 与 `CONFIG_ZRAM_TRACK_ENTRY_ACTIME`）。
+面向 Motorola Edge 2021（`berlna`）的轻量内存、I/O 与网络优化模块，内置独立的 Rust ZRAM 后台维护守护进程（`berlna-mmd`）。
 
-## 核心特性
-- **混合 `lz4 → zstd` 纯内存二次压缩**：前台热路径保持 ARM64 NEON `lz4` 高速换入换出，后台分批把 `huge` 页与冷 `idle` 页重压到 `zstd`（默认 Level 3）。
-- **零 SELinux 规则（`0 sepolicy.rule`）+ 零 UFS 回写**：保持 SELinux `Enforcing`，避免闪存写入磨损。
-- **轻量独立 Rust 守护进程 `berlna-mmd`**：复用 Google AOSP `platform/system/memory/mmd` 核心逻辑（`time`、`suspend_history`、`zram/{idle,stats,recompression}`），已剥离 Binder/AIDL/Framework，仅依赖 `libc`。
-  - 静态 ARM64（`aarch64-unknown-linux-musl`）体积：**~410 KB**
-  - 常驻占用：**`VmRSS ~212–424 kB`**，单线程，PSI `poll(POLLPRI)` 零忙等
-  - 支持亮屏微批与灭屏主力维护双层策略，依据电量、CPU/机身温控及 PSI `some`/`full` 自动退让
-  - 遇到内核非阻塞 `-ENOMEM` 时视为软性部分完成，仍按归一化压缩收益触发 `compact()`
-- **G3 内存调优（一次性写入）**：`7.5 GiB` ZRAM、`page-cluster=0`、`watermark_scale_factor=10`、`dirty_ratio=20`、`swappiness=100`、MGLRU `0x0003`（`min_ttl_ms=1000`）、精调 LMKD 与 `CacheOomRanker`（`max_cached_processes=96`、`lru=0.5 / uses=0.5 / rss=0.0`）。
-- **网络 / I/O 与防 GMS 重置（v1.0.2 默认开启）**：
-  - 默认启用 TCP **`bbr` + `fq`**（`ENABLE_BBR=1`）。
-  - 默认对 `/sys/block/sd*` 启用 **Samsung `ssg`** I/O 调度器（`ENABLE_SSG=1`）。
-  - 通过 `activity_manager_constants` 写入 `max_cached_processes=96`，并设置 `device_config set_sync_disabled_for_tests until_reboot`（`LOCK_AM_DEVICE_CONFIG=1`），防止 GMS Phenotype 云同步清空 `ActivityManager` 调优（卸载或重启后自动恢复）。
-- **状态面板**：在 SukiSU Nova / KernelSU / Magisk 管理器点击 **Action** 即可查看实时 ZRAM、TCP/Qdisc、UFS 调度器、AM 锁及 `berlna-mmd` 统计。
+[![Latest Release](https://img.shields.io/github/v/release/liu-cool-cmd/berlna-mem-opt?label=Release&logo=github)](https://github.com/liu-cool-cmd/berlna-mem-opt/releases/latest)
+[![SELinux](https://img.shields.io/badge/SELinux-Enforcing%20(0%20rules)-brightgreen)](#核心亮点)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue)](#许可证与致谢)
 
-## 配置说明
-编辑 `/data/adb/modules/berlna_mem_opt/config.conf` 并重启即可调整 `ZRAM_SIZE_MB=7680`、压缩算法、`ZSTD_COMPRESSION_LEVEL`、`ENABLE_BBR`、`ENABLE_SSG`、`LOCK_AM_DEVICE_CONFIG`、温控/PSI 门限及批大小。
+## 核心亮点
 
-## 编译 `berlna-mmd`
+- **混合双层 ZRAM（`lz4 → zstd`）**：前台换入换出走高速 `lz4` 保证流畅，后台自动将难压缩页与冷页二次压缩至 `zstd` 释放内存。
+- **纯内存、零闪存磨损**：不写 UFS、**0 条 SELinux 规则**，保持 SELinux Enforcing 且不消耗闪存寿命。
+- **超轻量 Rust 守护进程**：静态二进制仅 410 KB，常驻内存约 300 KB，基于 PSI 事件唤醒零忙等，带电量、温控与亮/灭屏安全门控。
+- **一站式系统调优**：自动配置 `7.5 GiB` ZRAM、MGLRU、LMKD、`ActivityManager`（防 GMS 云同步重置）、TCP `bbr + fq` 与三星 `ssg` 调度器。
+- **一键查看状态**：在 SukiSU Nova / KernelSU / Magisk 管理器点击模块的 **Action** 按钮即可查看实时压缩率与守护进程运行统计。
+
+## 使用前提
+
+- 内核需支持 `CONFIG_ZRAM_MULTI_COMP` 与 `CONFIG_ZRAM_TRACK_ENTRY_ACTIME`，配套内核见 **[android_kernel_motorola_berlna](https://github.com/liu-cool-cmd/android_kernel_motorola_berlna/blob/sukisu-nova-susfs-perf-mglru-zramcomp/README_zh.md)**。
+- 已安装 SukiSU Nova、KernelSU 或 Magisk。
+- 建议关闭系统自带的 2 GB 内存扩展，并卸载其他 LMK/ZRAM 类模块以避免冲突。
+
+## 安装方式
+
+1. 前往 [Releases](https://github.com/liu-cool-cmd/berlna-mem-opt/releases) 下载 `berlna-mem-opt-v1.0.2.zip`。
+2. 在 SukiSU Nova / KernelSU / Magisk 管理器中刷入模块。
+3. 重启手机后，点击模块卡片的 **Action** 即可确认运行状态。
+
+## 常用配置
+
+编辑 `/data/adb/modules/berlna_mem_opt/config.conf` 并重启即可修改：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `ZRAM_SIZE_MB` | `7680` | ZRAM 容量（`7.5 GiB`） |
+| `ZSTD_COMPRESSION_LEVEL` | `3` | 二次压缩 `zstd` 等级（`1..22`） |
+| `ENABLE_RECOMPRESS` | `1` | 是否启用 `berlna-mmd` 后台重压缩 |
+| `ENABLE_BBR` | `1` | 是否启用 TCP `bbr` + `fq` |
+| `ENABLE_SSG` | `1` | 是否将 UFS（`/sys/block/sd*`）切为 `ssg` 调度器 |
+| `LOCK_AM_DEVICE_CONFIG` | `1` | 防止 GMS 云同步重置 `ActivityManager` 保活参数 |
+
+<details>
+<summary><strong>技术实现细节（berlna-mmd 与调优参数）</strong></summary>
+
+- **复用 AOSP `libmmd` 核心**：移植 AOSP `platform/system/memory/mmd` 中的 `SuspendHistory`（剔除休眠时长）、`BootTime`/`MonotonicTime`、`ZramMmStat`、自适应 idle 衰减与重压缩策略，剥离全部 Binder/AIDL/Framework 依赖，仅依赖 `libc`。
+- **双层调度门控**：
+  - **灭屏主力窗口**：CPU ≤ 45°C、机身 ≤ 38°C、电量 ≥ 15%（或充电中）时，按 `8192` 页/批处理 `huge` 页与冷 `idle` 页。
+  - **亮屏温和微批**：仅在 PSI `some` ≤ 5.0 / `full` ≤ 1.0 且温度较低时按 `1024` 页微批处理，负载升高立即退让。
+- **优雅 OOM 与碎片整理**：内核非阻塞 `-ENOMEM` 视为软性部分完成，仍按归一化压缩收益自动触发 `compact()` 归还物理页。
+- **系统调优明细**：`page-cluster=0`、`watermark_scale_factor=10`、`dirty_ratio=20`、`swappiness=100`、MGLRU `0x0003`（`min_ttl_ms=1000`）、精调 LMKD 阈值、`max_cached_processes=96`、`CacheOomRanker`（`lru=0.5 / uses=0.5 / rss=0.0`）；不改动原生 `cached_apps_freezer` 状态。
+
+</details>
+
+<details>
+<summary><strong>从源码编译</strong></summary>
+
 ```bash
 rustup target add aarch64-unknown-linux-musl
 cd berlna-mmd
 cargo test
 cargo build --release --target aarch64-unknown-linux-musl
 ```
-将编译产物 `target/aarch64-unknown-linux-musl/release/berlna-mmd` 复制到 `module/bin/berlna-mmd`（权限 `0755`），打包 `module/` 目录内容即可。
+
+将 `target/aarch64-unknown-linux-musl/release/berlna-mmd` 复制到 `module/bin/berlna-mmd`（权限 `0755`），打包 `module/` 目录即可。
+
+</details>
 
 ## 许可证与致谢
-Apache-2.0 许可证。`berlna-mmd/src/mmd/` 下的 `SuspendHistory`、`BootTime`/`MonotonicTime`、`ZramMmStat`、自适应 idle 公式及重压缩策略助手移植改编自 AOSP [`platform/system/memory/mmd`](https://android.googlesource.com/platform/system/memory/mmd/)。
+
+基于 **Apache-2.0** 协议开源。`berlna-mmd/src/mmd/` 下的 ZRAM 策略与休眠计时模块改编自 AOSP [`platform/system/memory/mmd`](https://android.googlesource.com/platform/system/memory/mmd/)。
