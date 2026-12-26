@@ -3,7 +3,7 @@ MODDIR=${0%/*}
 CFG="$MODDIR/config.conf"
 BIN="$MODDIR/bin/berlna-mmd"
 
-echo "=== Berlna Memory Optimizer (v1.0.3) ==="
+echo "=== Berlna Memory Optimizer (v1.0.4) ==="
 echo "ZRAM disksize: $(cat /sys/block/zram0/disksize 2>/dev/null) bytes"
 echo "Primary algo : $(cat /sys/block/zram0/comp_algorithm 2>/dev/null)"
 echo "Recomp algo  : $(cat /sys/block/zram0/recomp_algorithm 2>/dev/null)"
@@ -36,5 +36,23 @@ else
 fi
 if [ -x "$BIN" ]; then
   echo ""
-  "$BIN" --config "$CFG" --status 2>&1 || true
+  STATUS_OUT=$("$BIN" --config "$CFG" --status 2>&1 || true)
+  echo "$STATUS_OUT"
+  ST_PID=$(echo "$STATUS_OUT" | sed -n 's/^pid=//p' | head -n 1)
+  if [ -z "$PID" ]; then
+    echo "WARNING      : daemon is NOT running (status file below may be stale)"
+  elif [ -z "$ST_PID" ] || [ "$PID" != "$ST_PID" ]; then
+    echo "WARNING      : status pid=${ST_PID:-missing} does not match live PID=$PID (stale status)"
+  fi
+  AB_S=$(echo "$STATUS_OUT" | sed -n 's/^abort_screen=//p' | head -n 1)
+  AB_T=$(echo "$STATUS_OUT" | sed -n 's/^abort_thermal=//p' | head -n 1)
+  AB_P=$(echo "$STATUS_OUT" | sed -n 's/^abort_psi=//p' | head -n 1)
+  SE=$(echo "$STATUS_OUT" | sed -n 's/^sensor_err=//p' | head -n 1)
+  CM=$(echo "$STATUS_OUT" | sed -n 's/^compact_ms_max=//p' | head -n 1)
+  CE=$(echo "$STATUS_OUT" | sed -n 's/^compact_err=//p' | head -n 1)
+  CP=$(echo "$STATUS_OUT" | sed -n 's/^cycles_partial=//p' | head -n 1)
+  PM=$(echo "$STATUS_OUT" | sed -n 's/^pass_ms_max=//p' | head -n 1)
+  if [ -n "$AB_S$AB_T$AB_P$SE$CM$CP" ]; then
+    echo "Summary      : partial=${CP:-0} abort(screen=${AB_S:-0},thermal=${AB_T:-0},psi=${AB_P:-0}) sensor_err=${SE:-0} compact_err=${CE:-0} compact_max=${CM:-0}ms pass_max=${PM:-0}ms"
+  fi
 fi

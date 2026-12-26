@@ -13,11 +13,12 @@ pub struct PsiStats {
 #[derive(Debug, Clone, Default)]
 pub struct DeviceSnapshot {
     pub screen_on: bool,
+    pub screen_known: bool,
     pub charging: bool,
-    pub battery_pct: i32,
-    pub cpu_max_mc: i32,
-    pub skin_max_mc: i32,
-    pub psi: PsiStats,
+    pub battery_pct: Option<i32>,
+    pub cpu_max_mc: Option<i32>,
+    pub skin_max_mc: Option<i32>,
+    pub psi: Option<PsiStats>,
 }
 
 pub struct ThermalCache {
@@ -55,46 +56,68 @@ impl ThermalCache {
         Self { cpu_zones, skin_zones }
     }
 
-    pub fn read_cpu_max_mc(&self) -> i32 {
+    pub fn read_cpu_max_mc(&self) -> Option<i32> {
         read_max_temp(&self.cpu_zones)
     }
 
-    pub fn read_skin_max_mc(&self) -> i32 {
+    pub fn read_skin_max_mc(&self) -> Option<i32> {
         read_max_temp(&self.skin_zones)
     }
 }
 
-fn read_max_temp(paths: &[String]) -> i32 {
-    let mut best = 0i32;
+fn read_max_temp(paths: &[String]) -> Option<i32> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut best: Option<i32> = None;
+    let mut valid = 0usize;
     for p in paths {
         if let Ok(s) = fs::read_to_string(p) {
             if let Ok(v) = s.trim().parse::<i32>() {
-                if v > best && v < 150_000 {
-                    best = v;
+                if v > 0 && v < 150_000 {
+                    valid += 1;
+                    if best.map_or(true, |b| v > b) {
+                        best = Some(v);
+                    }
                 }
             }
         }
     }
-    best
+    // Fail-safe: require all discovered zones to produce valid readings so a
+    // partially unreadable thermal sensor cannot underestimate peak temperature.
+    if valid == paths.len() {
+        best
+    } else {
+        None
+    }
 }
 
-pub fn read_screen_on() -> bool {
+pub fn read_screen_on() -> Option<bool> {
     let bl = "/sys/class/backlight/panel0-backlight/brightness";
     if Path::new(bl).exists() {
         if let Ok(s) = fs::read_to_string(bl) {
             if let Ok(v) = s.trim().parse::<i32>() {
-                return v > 0;
+                return Some(v > 0);
             }
         }
     }
     let dpms = "/sys/class/drm/card0-DSI-1/dpms";
     if let Ok(s) = fs::read_to_string(dpms) {
-        return s.trim().eq_ignore_ascii_case("On");
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("On") {
+            return Some(true);
+        }
+        if trimmed.eq_ignore_ascii_case("Off")
+            || trimmed.eq_ignore_ascii_case("Standby")
+            || trimmed.eq_ignore_ascii_case("Suspend")
+        {
+            return Some(false);
+        }
     }
-    true
+    None
 }
 
-pub fn read_battery() -> (bool, i32) {
+pub fn read_battery() -> (bool, Option<i32>) {
     let status = fs::read_to_string("/sys/class/power_supply/battery/status")
         .unwrap_or_default()
         .trim()
@@ -103,12 +126,13 @@ pub fn read_battery() -> (bool, i32) {
     let cap = fs::read_to_string("/sys/class/power_supply/battery/capacity")
         .ok()
         .and_then(|s| s.trim().parse::<i32>().ok())
-        .unwrap_or(100);
+        .filter(|&v| (0..=100).contains(&v));
     (charging, cap)
 }
 
-pub fn parse_psi(text: &str) -> PsiStats {
-    let mut out = PsiStats::default();
+pub fn parse_psi(text: &str) -> Option<PsiStats> {
+    let mut some_avg10: Option<f64> = None;
+    let mut full_avg10: Option<f64> = None;
     for line in text.lines() {
         let mut parts = line.split_whitespace();
         let Some(kind) = parts.next() else {
@@ -117,22 +141,28 @@ pub fn parse_psi(text: &str) -> PsiStats {
         for kv in parts {
             if let Some(val_s) = kv.strip_prefix("avg10=") {
                 if let Ok(v) = val_s.parse::<f64>() {
+                    if !v.is_finite() || v < 0.0 {
+                        return None;
+                    }
                     if kind == "some" {
-                        out.some_avg10 = v;
+                        some_avg10 = Some(v);
                     } else if kind == "full" {
-                        out.full_avg10 = v;
+                        full_avg10 = Some(v);
                     }
                 }
             }
         }
     }
-    out
+    Some(PsiStats {
+        some_avg10: some_avg10?,
+        full_avg10: full_avg10?,
+    })
 }
 
-pub fn read_psi() -> PsiStats {
+pub fn read_psi() -> Option<PsiStats> {
     fs::read_to_string("/proc/pressure/memory")
-        .map(|s| parse_psi(&s))
-        .unwrap_or_default()
+        .ok()
+        .and_then(|s| parse_psi(&s))
 }
 
 pub fn read_meminfo_raw() -> String {
@@ -141,8 +171,10 @@ pub fn read_meminfo_raw() -> String {
 
 pub fn take_snapshot(thermal: &ThermalCache) -> DeviceSnapshot {
     let (charging, battery_pct) = read_battery();
+    let screen = read_screen_on();
     DeviceSnapshot {
-        screen_on: read_screen_on(),
+        screen_on: screen.unwrap_or(true),
+        screen_known: screen.is_some(),
         charging,
         battery_pct,
         cpu_max_mc: thermal.read_cpu_max_mc(),
@@ -159,8 +191,28 @@ mod tests {
     fn parse_psi_sample() {
         let sample = "some avg10=1.23 avg60=1.63 avg300=1.15 total=5269615\n\
                       full avg10=0.45 avg60=0.46 avg300=0.27 total=1546468\n";
-        let p = parse_psi(sample);
+        let p = parse_psi(sample).expect("valid psi sample");
         assert!((p.some_avg10 - 1.23).abs() < 1e-6);
         assert!((p.full_avg10 - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_psi_missing_field_returns_none() {
+        assert!(parse_psi("").is_none());
+        assert!(parse_psi("some avg10=1.23 avg60=1.63\n").is_none());
+        assert!(parse_psi("full avg10=0.45 avg60=0.46\n").is_none());
+        assert!(parse_psi("some avg10=bad\nfull avg10=0.1\n").is_none());
+    }
+
+    #[test]
+    fn read_max_temp_rejects_partial_sensor_failure() {
+        let p1 = format!("/tmp/berlna_temp1_{}", std::process::id());
+        let p2 = format!("/tmp/berlna_temp2_missing_{}", std::process::id());
+        let _ = fs::write(&p1, "42500\n");
+        let _ = fs::remove_file(&p2);
+        assert_eq!(read_max_temp(&[p1.clone()]), Some(42500));
+        assert_eq!(read_max_temp(&[p1.clone(), p2.clone()]), None);
+        assert_eq!(read_max_temp(&[]), None);
+        let _ = fs::remove_file(&p1);
     }
 }

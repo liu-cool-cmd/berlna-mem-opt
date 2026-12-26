@@ -13,7 +13,10 @@ pub struct Config {
     pub screen_off_huge_batch: u64,
     pub screen_off_idle_batch: u64,
     pub screen_off_max_cpu_mc: i32,
+    pub screen_off_charging_max_cpu_mc: i32,
     pub screen_off_max_skin_mc: i32,
+    pub screen_off_max_psi_full: f64,
+    pub screen_off_settle_sec: u64,
     pub screen_on_huge_enable: bool,
     pub screen_on_interval_sec: u64,
     pub screen_on_huge_batch: u64,
@@ -24,11 +27,10 @@ pub struct Config {
     pub screen_on_min_huge_pages: u64,
     pub screen_on_high_mem_mb: u64,
     pub screen_on_high_mem_idle_batch: u64,
-    pub screen_on_high_mem_max_cpu_mc: i32,
-    pub screen_on_high_mem_max_psi_full: f64,
     pub min_battery_pct: i32,
     pub min_zram_orig_mb: u64,
     pub compact_min_saved_kb: u64,
+    pub compact_cooldown_sec: u64,
     pub psi_trigger_stall_us: u64,
     pub psi_trigger_window_us: u64,
     pub status_path: String,
@@ -42,14 +44,17 @@ impl Default for Config {
             enable_recompress: true,
             zram_device: "zram0".into(),
             recomp_priority: 1,
-            recomp_threshold_bytes: 1024,
+            recomp_threshold_bytes: 0,
             idle_min_age_sec: 180,
             idle_max_age_sec: 600,
             screen_off_interval_sec: 300,
             screen_off_huge_batch: 16384,
             screen_off_idle_batch: 24576,
             screen_off_max_cpu_mc: 45000,
+            screen_off_charging_max_cpu_mc: 48000,
             screen_off_max_skin_mc: 38000,
+            screen_off_max_psi_full: 2.0,
+            screen_off_settle_sec: 60,
             screen_on_huge_enable: true,
             screen_on_interval_sec: 90,
             screen_on_huge_batch: 1024,
@@ -59,12 +64,11 @@ impl Default for Config {
             screen_on_max_psi_full: 0.5,
             screen_on_min_huge_pages: 1024,
             screen_on_high_mem_mb: 1800,
-            screen_on_high_mem_idle_batch: 1024,
-            screen_on_high_mem_max_cpu_mc: 48000,
-            screen_on_high_mem_max_psi_full: 2.0,
+            screen_on_high_mem_idle_batch: 0,
             min_battery_pct: 15,
             min_zram_orig_mb: 256,
-            compact_min_saved_kb: 2048,
+            compact_min_saved_kb: 8192,
+            compact_cooldown_sec: 300,
             psi_trigger_stall_us: 50000,
             psi_trigger_window_us: 1_000_000,
             status_path: "/dev/berlna_mmd.status".into(),
@@ -149,9 +153,24 @@ impl Config {
                         cfg.screen_off_max_cpu_mc = n;
                     }
                 }
+                "screen_off_charging_max_cpu_mc" | "SCREEN_OFF_CHARGING_MAX_CPU_MC" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.screen_off_charging_max_cpu_mc = n;
+                    }
+                }
                 "screen_off_max_skin_mc" | "SCREEN_OFF_MAX_SKIN_MC" => {
                     if let Ok(n) = v.parse() {
                         cfg.screen_off_max_skin_mc = n;
+                    }
+                }
+                "screen_off_max_psi_full" | "SCREEN_OFF_MAX_PSI_FULL" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.screen_off_max_psi_full = n;
+                    }
+                }
+                "screen_off_settle_sec" | "SCREEN_OFF_SETTLE_SEC" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.screen_off_settle_sec = n;
                     }
                 }
                 "screen_on_huge_enable" | "SCREEN_ON_HUGE_ENABLE" => {
@@ -204,16 +223,12 @@ impl Config {
                         cfg.screen_on_high_mem_idle_batch = n;
                     }
                 }
-                "screen_on_high_mem_max_cpu_mc" | "SCREEN_ON_HIGH_MEM_MAX_CPU_MC" => {
-                    if let Ok(n) = v.parse() {
-                        cfg.screen_on_high_mem_max_cpu_mc = n;
-                    }
-                }
-                "screen_on_high_mem_max_psi_full" | "SCREEN_ON_HIGH_MEM_MAX_PSI_FULL" => {
-                    if let Ok(n) = v.parse() {
-                        cfg.screen_on_high_mem_max_psi_full = n;
-                    }
-                }
+                // Deprecated in v1.0.3 (screen-on never loosens CPU/PSI under high mem);
+                // silently ignored for backward compatibility with older config files.
+                "screen_on_high_mem_max_cpu_mc"
+                | "SCREEN_ON_HIGH_MEM_MAX_CPU_MC"
+                | "screen_on_high_mem_max_psi_full"
+                | "SCREEN_ON_HIGH_MEM_MAX_PSI_FULL" => {}
                 "min_battery_pct" | "MIN_BATTERY_PCT" => {
                     if let Ok(n) = v.parse() {
                         cfg.min_battery_pct = n;
@@ -227,6 +242,11 @@ impl Config {
                 "compact_min_saved_kb" | "COMPACT_MIN_SAVED_KB" => {
                     if let Ok(n) = v.parse() {
                         cfg.compact_min_saved_kb = n;
+                    }
+                }
+                "compact_cooldown_sec" | "COMPACT_COOLDOWN_SEC" => {
+                    if let Ok(n) = v.parse() {
+                        cfg.compact_cooldown_sec = n;
                     }
                 }
                 "psi_trigger_stall_us" | "PSI_TRIGGER_STALL_US" => {
@@ -280,20 +300,38 @@ mod tests {
     }
 
     #[test]
-    fn parse_lock_path_chunk_clamping_and_v102_defaults() {
+    fn parse_lock_path_chunk_clamping_and_v103_defaults() {
         let d = Config::default();
         assert_eq!(d.lock_path, "/dev/berlna_mmd.lock");
+        assert_eq!(d.recomp_threshold_bytes, 0);
         assert_eq!(d.recomp_chunk_pages, 4096);
         assert_eq!(d.screen_off_huge_batch, 16384);
         assert_eq!(d.screen_off_idle_batch, 24576);
+        assert_eq!(d.screen_off_max_cpu_mc, 45000);
+        assert_eq!(d.screen_off_charging_max_cpu_mc, 48000);
+        assert!((d.screen_off_max_psi_full - 2.0).abs() < 1e-6);
+        assert_eq!(d.screen_off_settle_sec, 60);
         assert_eq!(d.screen_on_max_cpu_mc, 46000);
         assert!((d.screen_on_max_psi_some - 3.0).abs() < 1e-6);
         assert!((d.screen_on_max_psi_full - 0.5).abs() < 1e-6);
-        assert_eq!(d.screen_on_high_mem_max_cpu_mc, 48000);
+        assert_eq!(d.screen_on_high_mem_idle_batch, 0);
+        assert_eq!(d.compact_min_saved_kb, 8192);
+        assert_eq!(d.compact_cooldown_sec, 300);
 
-        let c = Config::parse("LOCK_PATH=/tmp/test.lock\nRECOMP_CHUNK_PAGES=0\n");
+        let c = Config::parse(
+            "LOCK_PATH=/tmp/test.lock\n\
+             RECOMP_CHUNK_PAGES=0\n\
+             SCREEN_OFF_CHARGING_MAX_CPU_MC=47500\n\
+             SCREEN_OFF_MAX_PSI_FULL=1.5\n\
+             SCREEN_OFF_SETTLE_SEC=45\n\
+             COMPACT_COOLDOWN_SEC=600\n",
+        );
         assert_eq!(c.lock_path, "/tmp/test.lock");
         assert_eq!(c.recomp_chunk_pages, 256);
+        assert_eq!(c.screen_off_charging_max_cpu_mc, 47500);
+        assert!((c.screen_off_max_psi_full - 1.5).abs() < 1e-6);
+        assert_eq!(c.screen_off_settle_sec, 45);
+        assert_eq!(c.compact_cooldown_sec, 600);
 
         let c2 = Config::parse("lock_path=/tmp/a.lock\nrecomp_chunk_pages=2048\n");
         assert_eq!(c2.lock_path, "/tmp/a.lock");
